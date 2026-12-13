@@ -4,7 +4,7 @@ Tu estantería de favoritos de X/Twitter: importa tus *me gusta* y tus elementos
 
 ## Qué hace
 
-- **Importa** desde el archivo de datos de X (el `.zip` entero o `data/like.js`), desde el script de exportación incluido (`public/export_x.js`, con botón «Copiar script» en la app), que trae guardados o me gusta con autor, enlaces reales, tuits citados y Artículos de X o desde el JSON/CSV de exportadores como *twitter-web-exporter*. El script trae sólo lo nuevo desde la última importación, y lo que tienes en X se queda allí. Los ficheros se leen en tu navegador, así que el `.zip` puede pesar gigas: sólo se suben los tuits. Si un tuit aparece en varias fuentes se fusiona.
+- **Importa** desde el archivo de datos de X (el `.zip` entero o `data/like.js`), desde el script de exportación incluido (`public/export_x.js`, con botón «Copiar script» en la app), que trae guardados o me gusta con autor, enlaces reales, tuits citados y Artículos de X o desde el JSON/CSV de exportadores como *twitter-web-exporter*. El script trae sólo lo nuevo desde la última importación (funciona con la web nueva de X de diciembre de 2026), y lo que tienes en X se queda allí. Los ficheros se leen en tu navegador, así que el `.zip` puede pesar gigas: sólo se suben los tuits. Si un tuit aparece en varias fuentes se fusiona.
 - **Artículos de X**: llegan completos en la exportación y se leen con su formato. Los enlaces a otras webs no se descargan: se quedan como enlace en el texto del tuit.
 - **Búsqueda de texto completo** (FTS5, sin distinguir acentos) en tuits, hilos, autores, Artículos de X, notas y etiquetas, con fragmentos resaltados.
 - **Organiza**: favoritos ⭐, leído ✅, archivo, notas con autoguardado y etiquetas.

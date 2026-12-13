@@ -391,7 +391,7 @@
 
   // Una petición GraphQL de X. En la web nueva, si falta alguna variable X dice cuál («must be defined»): se pone
   // y se repite. En la antigua pasa igual con los «features».
-  async function gql(op, qid, variables, { tries = 10 } = {}) {
+  async function gql(op, qid, variables, { tries = 30 } = {}) {
     const vars = { ...(api.modern ? api.pv : {}), ...variables };
     const features = { ...api.features };
     for (let attempt = 0; attempt < tries; attempt++) {
@@ -417,7 +417,11 @@
       const errors = body?.errors || [];
       const missingVar = errors.map((e) => (e.path?.[0] === "variable" ? e.path[1] : null)).filter((v) => v && !(v in vars));
       if (!r.ok && missingVar.length) {
-        for (const v of missingVar) vars[v] = /isloggedin/i.test(v);
+        // X sólo dice una cada vez. Las de Relay valen para todas las peticiones: se guardan para no volver a preguntar.
+        for (const v of missingVar) {
+          vars[v] = /isloggedin/i.test(v);
+          if (v.startsWith("__relay_internal__pv__")) api.pv[v] = vars[v];
+        }
         continue;
       }
       const missing = errors.flatMap((e) => (e.message || "").match(/features cannot be null: (.+)/)?.[1].split(/,\s*/) || []);
@@ -425,7 +429,7 @@
       if (!r.ok) throw new Error(`X respondió ${r.status}${errors[0]?.message ? ` (${errors[0].message})` : ""}`);
       return body?.data || null;
     }
-    return null;
+    throw new Error(`X no acepta la petición ${op}`);
   }
 
   // ---------------------------------------------------------------- recorrer la lista con la API

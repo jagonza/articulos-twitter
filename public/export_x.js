@@ -655,9 +655,9 @@
       || [...a.querySelectorAll('a[href*="/status/"]')].find((l) => /^\/[^/]+\/status\/\d+$/.test(l.getAttribute("href")));
     const m = timeLink?.getAttribute("href")?.match(/^\/([^/]+)\/status\/(\d+)/);
     if (!m) return null;
-    const textEl = a.querySelector('[data-testid="tweetText"]') || a.querySelector('span[id$="-text"]');
+    const textEl = a.querySelector('[data-testid="tweetText"], [id$="-text"]') || a.querySelector("div[lang]");
     const links = new Set();
-    a.querySelectorAll('[data-testid="tweetText"] a[href], [data-testid="card.wrapper"] a[href], span[id$="-text"] a[href], a[href^="https://t.co/"]').forEach((l) => {
+    a.querySelectorAll('[data-testid="tweetText"] a[href], [data-testid="card.wrapper"] a[href], [id$="-text"] a[href], a[href^="https://t.co/"]').forEach((l) => {
       if (/^https?:/.test(l.href) && !/^https?:\/\/(x|twitter)\.com\//.test(l.href)) links.add(l.href);
     });
     const xArticle = a.querySelector('a[href*="/article/"]');
@@ -667,7 +667,7 @@
       id: m[2],
       source,
       author_handle: m[1],
-      author_name: (a.querySelector('[data-testid="User-Name"] span') || a.querySelector('[id$="-author"] a [dir="auto"]'))?.innerText || null,
+      author_name: (a.querySelector('[data-testid="User-Name"] span') || a.querySelector(`a[href="/${m[1]}"] [dir="auto"]`))?.innerText || null,
       author_avatar: (a.querySelector('[data-testid="Tweet-User-Avatar"] img') || a.querySelector("[data-post-avatar] img") || a.querySelector('img[alt^="@"]'))?.src || null,
       created: time || null,
       url: `https://x.com/${m[1]}/status/${m[2]}`,

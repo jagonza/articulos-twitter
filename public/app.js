@@ -41,6 +41,7 @@ const ICONS = {
   logout: '<path d="M14 8v-2a2 2 0 0 0 -2 -2h-7a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h7a2 2 0 0 0 2 -2v-2"/><path d="M9 12h12l-3 -3"/><path d="M18 15l3 -3"/>',
   'menu-2': '<path d="M4 6l16 0"/><path d="M4 12l16 0"/><path d="M4 18l16 0"/>',
   play: '<path d="M7 4v16l13 -8z"/>',
+  home: '<path d="M5 12l-2 0l9 -9l9 9l-2 0"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-7"/><path d="M9 21v-6a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v6"/>',
 };
 const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 // Los iconos fijos de la página (marca, Añadir, menú…) se pintan aquí, sin repetir los paths en el HTML.
@@ -67,12 +68,14 @@ const SOURCE_LABEL = { like: "me gusta", bookmark: "guardado", quoted: "citado",
 
 // Tarjetas o lista: la última que eligió la persona (si el navegador deja guardarla).
 const loadLayout = () => { try { return localStorage.getItem("layout") === "list" ? "list" : "cards"; } catch { return "cards"; } };
-const state = { view: "all", q: "", tag: "", author: "", sort: "saved", layout: loadLayout(), items: [], total: 0, focus: -1, open: null };
+// La portada por defecto es Inicio: lo que se está leyendo, lo último guardado y la cola.
+const state = { view: "home", home: null, stats: null, q: "", tag: "", author: "", sort: "saved", layout: loadLayout(), items: [], total: 0, focus: -1, open: null };
 
 // ------------------------------------------------------------------ carga
 
 async function load(append = false) {
-  const p = new URLSearchParams({ view: state.view, q: state.q, tag: state.tag,
+  if (state.view === "home") return renderHome();
+  const p =new URLSearchParams({ view: state.view, q: state.q, tag: state.tag,
     author: state.author, sort: state.sort, offset: append ? state.items.length : 0, limit: 60 });
   const data = await api(`/api/items?${p}`);
   state.items = append ? state.items.concat(data.items) : data.items;
@@ -84,8 +87,8 @@ async function load(append = false) {
 async function loadStats() {
   const s = await api("/api/stats");
   state.stats = s;
-  const row = ([k, name, label]) => `<button class="nav-row ${state.view === k ? "active" : ""}" data-view="${k}">${icon(name)}<span class="label">${label}</span><span class="count">${s.counts[k]}</span></button>`;
-  $("#shelfViews").innerHTML = SHELF.map(row).join("");
+  const row = ([k, name, label]) => `<button class="nav-row ${state.view === k ? "active" : ""}" data-view="${k}">${icon(name)}<span class="label">${label}</span>${k in s.counts ? `<span class="count">${s.counts[k]}</span>` : ""}</button>`;
+  $("#shelfViews").innerHTML = [["home", "home", "Inicio"], ...SHELF].map(row).join("");
   $("#markViews").innerHTML = MARKS.map(row).join("");
   // Por leer: cuántos quedan y cuánto se tarda en leerlos (230 palabras por minuto).
   const unread = s.counts.unread;
@@ -96,22 +99,24 @@ async function loadStats() {
   renderFacets();
   $("#empty").classList.toggle("hidden", s.counts.all + s.counts.archived > 0);
   paintLastImport(s.last_import);
+  if (state.view === "home") paintHome();
 }
 
-// «Última importación: hoy / ayer / hace N días»; con más de 14 días se resalta.
+// «Última importación hoy / ayer / hace N días»; con más de 14 días se resalta.
 function lastImportText(iso) {
   if (!iso) return null;
   const days = Math.floor((Date.now() - new Date(iso.replace(" ", "T") + "Z")) / 864e5);
   const when = days <= 0 ? "hoy" : days === 1 ? "ayer" : `hace ${days} días`;
-  return { text: `Última importación: ${when}`, stale: days > 14 };
+  return { when, stale: days > 14 };
 }
+// Aviso de la barra lateral (con el botón «Importar de X») y su versión corta en el diálogo.
 function paintLastImport(iso) {
   const info = lastImportText(iso);
-  for (const el of [$("#lastImport"), $("#lastImportDlg")]) {
-    el.classList.toggle("hidden", !info);
-    el.classList.toggle("stale", !!info?.stale);
-    if (info) el.textContent = el.id === "lastImportDlg" ? `(${info.text.toLowerCase()})` : info.text;
-  }
+  $("#lastImport").classList.toggle("hidden", !info);
+  if (info) $("#lastImportText").innerHTML = `Última importación <b class="${info.stale ? "stale" : ""}">${info.when}</b>`;
+  const dlg = $("#lastImportDlg");
+  dlg.classList.toggle("hidden", !info);
+  if (info) dlg.textContent = `(última importación ${info.when})`;
 }
 
 // Etiquetas y autores: se ven los primeros; el resto se despliega al pulsar «Ver las N…», sin pedir nada nuevo.
@@ -466,6 +471,7 @@ function placeCards(force) {
 window.addEventListener("resize", () => placeCards());
 
 function renderGrid() {
+  applyMode();
   $("#grid").classList.toggle("list", state.layout === "list");
   document.querySelectorAll("[data-layout]").forEach((b) => {
     const on = b.dataset.layout === state.layout;
@@ -620,6 +626,7 @@ async function openItem(it) {
   const content = $(".content", d);
   [content.scrollTop, $(".side", d).scrollTop] = keep;
   if (!wasOpen || !same) content.focus({ preventScroll: true });
+  trackReading(full, d, !same);
 
   let t;
   $("#note").addEventListener("input", (e) => {
@@ -638,11 +645,14 @@ async function openItem(it) {
 
 function hideDrawer() {
   const d = $("#drawer");
+  const was = d.classList.contains("open");
   d.classList.remove("open");
   d.setAttribute("aria-hidden", "true");
   document.documentElement.classList.remove("reading");
   $("#scrim").classList.add("hidden");
   state.open = null;
+  // lo leído mientras tanto ya cuenta en «Seguir leyendo» y en la cola
+  if (was && state.view === "home") renderHome();
 }
 
 // Cerrar es «ir atrás»: así la X, Esc y el gesto del móvil dejan el historial igual.
@@ -748,7 +758,7 @@ async function uploadFiles(files) {
 // Cierra el diálogo y enseña lo recién importado: sin filtros ni búsqueda, orden «Guardados recientes».
 function showNew() {
   $("#importDlg").close();
-  Object.assign(state, { view: "all", q: "", tag: "", author: "", sort: "saved" });
+  Object.assign(state, { view: "home", q: "", tag: "", author: "", sort: "saved" });
   $("#q").value = "";
   $("#sort").value = "saved";
   refresh();
@@ -852,6 +862,198 @@ async function finishCompletion(list, total) {
   };
 }
 
+// ------------------------------------------------------------------ Inicio
+
+// Inicio y la estantería (tarjetas o lista) no se ven a la vez: cambia lo que hay debajo de la barra.
+function applyMode() {
+  const home = state.view === "home";
+  $("#home").classList.toggle("hidden", !home);
+  for (const el of document.querySelectorAll("#sort, #layoutSeg, #summary, #grid, #moreBtn, #activeFilters")) el.classList.toggle("hidden", home);
+}
+
+async function renderHome() {
+  applyMode();
+  state.home = await api("/api/home");
+  paintHome();
+}
+
+// Días de importación que se han desplegado a mano (el segundo va plegado).
+const homeOpen = new Set();
+
+function paintHome() {
+  const h = state.home, s = state.stats;
+  if (state.view !== "home" || !h || !s) return;
+  $("#home").innerHTML = homeHtml(h, s);
+}
+
+// Otra lectura: un artículo al azar sin leer, distinto del que se enseña.
+async function pickAnother() {
+  const h = state.home;
+  const cur = h?.pick?.id || h?.reading?.id;
+  const { items } = await api("/api/items?view=unread&sort=random&limit=3");
+  const next = items.find((it) => it.id !== cur) || items[0];
+  if (!next) return toast("No te queda nada por leer 🎉");
+  state.home = { ...h, reading: null, pick: next };
+  paintHome();
+}
+
+const shortDay = (iso) => iso ? new Date(iso.replace(" ", "T") + "Z").toLocaleDateString("es-ES", { day: "numeric", month: "short" }) : "";
+const dayLabel = (day) => {
+  const today = new Date().toISOString().slice(0, 10);
+  const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  if (day === today) return "Hoy";
+  if (day === yesterday) return "Ayer";
+  return `Importación del ${new Date(day + "T12:00:00Z").toLocaleDateString("es-ES", { day: "numeric", month: "short" })}`;
+};
+
+function homeHtml(h, s) {
+  const hours = Math.round(s.words_unread / 230 / 60);
+  const cur = h.reading || h.pick;
+  return `
+    ${cur ? readingBlock(cur, !!h.reading) : ""}
+    <div class="home-cols">
+      <div class="home-last">
+        <div class="home-h"><h2>Lo último que guardaste</h2><button class="link-btn" data-view="all" data-sort="saved">Ver todo</button></div>
+        ${h.groups.map((g, i) => dayGroup(g, i)).join("") || `<p class="hint">Aún no has guardado nada.</p>`}
+      </div>
+      <aside class="home-queue">
+        <div class="home-h"><h2>Después</h2><small class="muted">cola de lectura</small></div>
+        <div class="qstats">
+          <div><b>${s.counts.unread}</b><span>por leer</span></div>
+          <div><b>${hours ? `${hours} h` : "menos de 1 h"}</b><span>de lectura</span></div>
+        </div>
+        ${h.queue.map(queueRow).join("")}
+        ${s.counts.unread ? `<button class="link-btn" data-view="unread">Ver los ${s.counts.unread}</button>` : ""}
+      </aside>
+    </div>`;
+}
+
+// «Seguir leyendo» (con progreso) o, sin nada a medias, «Para leer ahora» con un artículo al azar.
+function readingBlock(it, inProgress) {
+  const isArt = it.article_status === "ok";
+  const txt = unX(it.tweet_text).replace(/\s+/g, " ").trim();
+  const { title, excerpt } = isArt ? cardTitle(it) : { title: txt.slice(0, 120) + (txt.length > 120 ? "…" : ""), excerpt: txt.length > 120 ? txt.slice(120, 520) : "" };
+  const pct = inProgress ? it.read_progress : 0;
+  const words = it.article_words;
+  const left = words ? Math.max(1, Math.round((words * (100 - pct)) / 100 / 230)) : null;
+  const img = isArt && it.article_image ? `<img src="${esc(pic(it.article_image))}" alt="" onerror="this.remove()">` : "";
+  const kind = isArt ? "Artículo de X" : it.thread_count ? `Hilo de ${it.thread_count}` : "Tuit";
+  const initial = (it.article_site || it.domain || it.author_name || it.author_handle || "?")[0].toUpperCase();
+  return `<section class="home-read">
+    <div class="hr-cover ${img ? "has-img" : "plain"}" data-open="${esc(it.id)}" style="--h:${hue(it.domain || it.id)}">
+      ${img || `<span class="hr-initial" aria-hidden="true">${esc(initial)}</span>`}
+      <span class="hr-pill">${inProgress ? `Seguir leyendo · ${esc(kind)}` : "Para leer ahora"}</span>
+      <h2>${esc(title)}</h2>
+    </div>
+    <div class="hr-text">
+      <div class="hr-who">${avatar(it)}<div class="hr-name"><b>${esc(it.author_name || (it.author_handle ? "@" + it.author_handle : ""))}</b>
+        <span>${it.author_handle ? `@${esc(it.author_handle)} · ` : ""}guardado el ${esc(shortDay(it.imported_at))}</span></div></div>
+      ${excerpt ? `<p class="hr-ex">${esc(excerpt)}</p>` : ""}
+      <div class="hr-foot">
+        ${inProgress
+          ? `<div class="hr-prog"><span>Vas por el ${pct} %</span>${left ? `<span>quedan ${left} min</span>` : ""}</div>
+             <div class="hr-bar"><i style="width:${pct}%"></i></div>`
+          : left ? `<div class="hr-prog"><span>${left} min de lectura</span></div>` : ""}
+        <div class="hr-btns">
+          <button class="btn primary" data-open="${esc(it.id)}">${icon("play")}<span>${inProgress ? "Seguir leyendo" : "Empezar"}</span></button>
+          <button class="btn" data-pick title="Otro elemento al azar">${icon("arrows-shuffle")}<span>Otra lectura</span></button>
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
+// Un día de importación: el primero abierto; el segundo, plegado hasta que se pida.
+function dayGroup(g, i) {
+  const folded = i > 0 && !homeOpen.has(g.day);
+  if (folded) {
+    return `<div class="day"><div class="day-h"><h3>${dayLabel(g.day)}</h3>
+      <div class="day-r"><small class="muted">${g.total} elementos</small><button class="link-btn" data-day-open="${g.day}">Abrir</button></div></div></div>`;
+  }
+  const more = g.total > g.items.length
+    ? `<button class="link-btn day-more" data-view="all" data-sort="saved">Ver los ${g.total - g.items.length} restantes</button>` : "";
+  return `<div class="day">
+    <div class="day-h"><h3>${dayLabel(g.day)}</h3>${i === 0 ? `<span class="pill-new">${g.total} nuevos</span>` : ""}
+      <div class="day-r">${g.unread ? `<small class="muted">sin abrir ${g.unread}</small>` : ""}</div></div>
+    <div class="hrows">${g.items.map(homeRow).join("")}</div>
+    ${more}
+  </div>`;
+}
+
+function homeRow(it) {
+  const isArt = it.article_status === "ok";
+  const title = isArt ? cardTitle(it).title : unX(it.tweet_text).slice(0, 140);
+  const who = it.author_name || (it.author_handle ? "@" + it.author_handle : "");
+  const meta = [isArt ? "Artículo" : "Tuit", who].filter(Boolean).join(" · ");
+  const thumb = cover(it, isArt ? it.article_image : it.media?.[0] || it.author_avatar);
+  return `<div class="hrow ${isArt ? "" : "tw"} ${it.is_read ? "read" : ""}" data-open="${esc(it.id)}">
+    <div class="thumb">${thumb}</div>
+    <div class="hrow-mid"><span class="hrow-t">${esc(title)}</span>
+      <span class="hrow-m">${it.is_read ? "" : `<i class="udot"></i>`}<span class="hrow-ty">${esc(meta)}</span></span></div>
+    <span class="hrow-when">${esc(whenOf(it))}</span>
+  </div>`;
+}
+
+function queueRow(it) {
+  const isArt = it.article_status === "ok";
+  const title = isArt ? cardTitle(it).title : unX(it.tweet_text).slice(0, 100);
+  const mins = isArt ? readMins(it.article_words) : null;
+  const who = it.author_name || (it.author_handle ? "@" + it.author_handle : "");
+  return `<div class="q-row" data-open="${esc(it.id)}">
+    <span class="q-t">${esc(title)}</span>
+    <span class="q-min">${mins ? `${mins} min` : ""}</span>
+    <span class="q-m">${esc([isArt ? "Artículo de X" : "Tuit", who].filter(Boolean).join(" · "))}</span>
+  </div>`;
+}
+
+// Progreso de lectura: el % del texto que ya has pasado se guarda al subir 5 puntos (como mucho cada 2 s).
+// Nunca baja; al llegar al 95 % cuenta como leído. Sólo para artículos y hilos (un tuit suelto no tiene texto largo).
+// restore: al abrir, baja hasta donde se dejó.
+function trackReading(full, d, restore) {
+  const content = $(".content", d);
+  const page = $(".page", content);
+  if (!page || !(full.article_status === "ok" || full.thread?.length)) return;
+  // en el escritorio se desplaza el texto; por debajo de 900 px se desplaza la ficha entera
+  const scroller = getComputedStyle(content).overflowY === "visible" ? d : content;
+  const pageTop = () => page.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  const pct = () => {
+    const h = page.offsetHeight;
+    if (!h) return null;
+    return Math.min(100, Math.max(0, ((scroller.scrollTop + scroller.clientHeight - pageTop()) / h) * 100));
+  };
+  let saved = full.read_progress || 0;
+  if (restore && saved >= 1 && saved < 95) {
+    scroller.scrollTop = pageTop() + (saved / 100) * page.offsetHeight - scroller.clientHeight;
+  }
+  let sentAt = 0, timer = null;
+  const flush = async () => {
+    timer = null;
+    const p = pct();
+    if (p == null) return;
+    const target = p >= 95 ? 100 : Math.floor(p);
+    if (target === 100 ? saved >= 100 : target < saved + 5) return;
+    const before = saved;
+    saved = target; sentAt = Date.now();
+    try {
+      await patch(full, { read_progress: target });
+      if (target === 100) {
+        toast("✅ Leído");
+        if (state.open?.id === full.id) openItem(full);
+      }
+      syncItem(full); loadStats();
+    } catch {
+      saved = before; // se volverá a intentar con el siguiente desplazamiento
+    }
+  };
+  scroller.onscroll = () => {
+    const p = pct();
+    if (p == null) return;
+    if (p >= 95 ? saved < 100 : p >= saved + 5) {
+      if (!timer) timer = setTimeout(flush, Math.max(0, 2000 - (Date.now() - sentAt)));
+    }
+  };
+}
+
 // ------------------------------------------------------------------ eventos
 
 const closeMenus = () => document.querySelectorAll(".menu.open").forEach((m) => m.classList.remove("open"));
@@ -868,7 +1070,12 @@ document.addEventListener("click", async (e) => {
     return;
   }
   const v = t.closest("[data-view]");
-  if (v) { state.view = v.dataset.view; setSheet(false); return refresh(); }
+  if (v) {
+    state.view = v.dataset.view;
+    if (v.dataset.sort) { state.sort = v.dataset.sort; $("#sort").value = state.sort; }
+    setSheet(false);
+    return refresh();
+  }
   const more = t.closest("[data-more]");
   if (more) { facetsOpen[more.dataset.more] = !facetsOpen[more.dataset.more]; return renderFacets(); }
   const lay = t.closest("[data-layout]");
@@ -876,9 +1083,12 @@ document.addEventListener("click", async (e) => {
   const clear = t.closest("[data-clear]");
   if (clear) { state[clear.dataset.clear] = ""; if (clear.dataset.clear === "q") $("#q").value = ""; return refresh(); }
   const tag = t.closest("[data-tag]");
-  if (tag) { e.stopPropagation(); setSheet(false); state.tag = state.tag === tag.dataset.tag ? "" : tag.dataset.tag; return refresh(); }
+  if (tag) { e.stopPropagation(); setSheet(false); if (state.view === "home") state.view = "all"; state.tag = state.tag === tag.dataset.tag ? "" : tag.dataset.tag; return refresh(); }
   const au = t.closest("[data-author]");
-  if (au) { if (state.open) closeDrawer(); setSheet(false); state.author = state.author === au.dataset.author ? "" : au.dataset.author; return refresh(); }
+  if (au) { if (state.open) closeDrawer(); setSheet(false); if (state.view === "home") state.view = "all"; state.author = state.author === au.dataset.author ? "" : au.dataset.author; return refresh(); }
+  if (t.closest("[data-pick]")) return pickAnother();
+  const dayOpen = t.closest("[data-day-open]");
+  if (dayOpen) { homeOpen.add(dayOpen.dataset.dayOpen); return paintHome(); }
 
   const act = t.closest("[data-act]");
   if (act) {
@@ -937,6 +1147,7 @@ $("#copyScriptBtn").onclick = async (e) => {
 $("#importBtn").onclick = openImport;
 $("#showNewBtn").onclick = showNew;
 $("#importBtnTop").onclick = openImport;
+$("#importFromX").onclick = openImport;
 $("#addForm").onsubmit = addLink;
 $("#moreBtn").onclick = () => load(true);
 // Móvil: la barra lateral es un panel que entra desde la izquierda, con un velo detrás.
@@ -969,7 +1180,7 @@ paintTheme();
 let qt;
 $("#q").addEventListener("input", (e) => {
   clearTimeout(qt);
-  qt = setTimeout(() => { state.q = e.target.value.trim(); if (state.q && (state.sort === "recent" || state.sort === "saved")) { state.sort = "relevance"; $("#sort").value = "relevance"; } load(); }, 250);
+  qt = setTimeout(() => { state.q = e.target.value.trim(); if (state.q && state.view === "home") state.view = "all"; if (state.q && (state.sort === "recent" || state.sort === "saved")) { state.sort = "relevance"; $("#sort").value = "relevance"; } load(); }, 250);
 });
 
 $("#surpriseBtn").onclick = async () => {
@@ -987,7 +1198,12 @@ drop.addEventListener("drop", (e) => uploadFiles(e.dataTransfer.files));
 // Atajos: / buscar · j/k moverse · Enter abrir · f favorito · r leído · e archivar · Esc cerrar
 document.addEventListener("keydown", async (e) => {
   if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {
-    if (e.key === "Escape") document.activeElement.blur();
+    if (e.key === "Escape") {
+      const el = document.activeElement;
+      el.blur();
+      // Escape en la búsqueda vacía vuelve a Inicio
+      if (el.id === "q" && !el.value && state.view !== "home") { state.view = "home"; refresh(); }
+    }
     return;
   }
   if (e.key === "/") { e.preventDefault(); return $("#q").focus(); }

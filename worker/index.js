@@ -72,7 +72,7 @@ const VIEWS = {
 const LIST_COLS = `i.id, i.sources, i.tweet_text, i.author_handle, i.author_name, i.author_avatar, i.tweet_created, i.tweet_url,
   i.urls, i.media, i.article_url, i.article_status, i.article_title, i.article_author, i.article_site, i.article_date,
   i.article_image, i.article_excerpt, i.article_words, i.article_error, i.domain, i.favorite, i.is_read, i.archived,
-  i.note, i.tags, i.updated_at, i.quoted_id, json_array_length(i.thread) AS thread_count`;
+  i.note, i.tags, i.updated_at, i.imported_at, i.read_progress, i.quoted_id, json_array_length(i.thread) AS thread_count`;
 // Datos mínimos del tuit citado para pintarlo dentro de la tarjeta.
 const QUOTED_JOIN = "LEFT JOIN items q ON q.id = i.quoted_id";
 const QUOTED_COL = `CASE WHEN q.id IS NULL THEN NULL ELSE json_object('id', q.id, 'tweet_text', q.tweet_text,
@@ -250,16 +250,58 @@ async function stats(db) {
   return { counts: views, words_unread: words_unread || 0, tags: tags.results, authors: authors.results, last_import: last.results[0].last };
 }
 
+// ------------------------------------------------------------------ portada Inicio
+
+// Una sola petición para la portada: lo que se está leyendo (o un artículo al azar), los dos últimos días
+// de importación y la cola «Después». Los totales salen de /api/stats, que la app ya carga.
+async function home(db) {
+  const days = (await db.prepare("SELECT DISTINCT date(imported_at) AS day FROM items WHERE archived = 0 ORDER BY day DESC LIMIT 2")
+    .all()).results.map((r) => r.day);
+  const list = (where, order, limit, params = []) => db.prepare(`SELECT ${LIST_COLS}, ${QUOTED_COL} FROM items i ${QUOTED_JOIN}
+    WHERE ${where} ORDER BY ${order} LIMIT ${limit}`).bind(...params);
+  const stmts = [
+    list("i.archived = 0 AND i.is_read = 0 AND i.read_progress BETWEEN 1 AND 94", "i.progress_at DESC", 1),
+    list(VIEWS.unread, "RANDOM()", 1),
+    list(VIEWS.unread, "i.pk DESC", 6),
+  ];
+  for (const day of days) {
+    stmts.push(db.prepare("SELECT COUNT(*) AS total, SUM(i.is_read = 0) AS unread FROM items i WHERE i.archived = 0 AND date(i.imported_at) = ?").bind(day));
+    stmts.push(list("i.archived = 0 AND date(i.imported_at) = ?", "i.pk DESC", 5, [day]));
+  }
+  const [reading, pick, queue, ...rest] = await db.batch(stmts);
+  const current = reading.results[0] ? toItem(reading.results[0]) : null;
+  const picked = current ? null : pick.results[0] ? toItem(pick.results[0]) : null;
+  const skip = (current || picked)?.id;
+  return {
+    reading: current,
+    pick: picked,
+    groups: days.map((day, i) => ({
+      day, total: rest[2 * i].results[0].total, unread: rest[2 * i].results[0].unread || 0,
+      items: rest[2 * i + 1].results.map(toItem),
+    })),
+    queue: queue.results.map(toItem).filter((it) => it.id !== skip).slice(0, 5),
+  };
+}
+
 async function patchItem(db, id, body) {
   const fields = {};
   for (const k of ["favorite", "is_read", "archived"]) if (typeof body[k] === "boolean") fields[k] = body[k] ? 1 : 0;
+  // marcar leído a mano deja el progreso a tope (o a cero si vuelve a no leído)
+  if (typeof body.is_read === "boolean") fields.read_progress = body.is_read ? 100 : 0;
+  if (body.read_progress !== undefined) {
+    if (!Number.isInteger(body.read_progress) || body.read_progress < 0 || body.read_progress > 100) return err(400, "El progreso va de 0 a 100");
+    fields.read_progress = body.read_progress;
+    if (body.read_progress === 100) fields.is_read = 1;
+  }
   if (typeof body.note === "string") fields.note = body.note.slice(0, 20000);
   if (Array.isArray(body.tags)) {
     fields.tags = JSON.stringify([...new Set(body.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean))].slice(0, 30));
   }
   const stmts = [];
   if (Object.keys(fields).length) {
-    stmts.push(db.prepare(`UPDATE items SET ${Object.keys(fields).map((k) => `${k} = ?`).join(", ")}, updated_at = datetime('now') WHERE id = ?`)
+    const sets = Object.keys(fields).map((k) => `${k} = ?`);
+    if ("read_progress" in fields) sets.push("progress_at = datetime('now')");
+    stmts.push(db.prepare(`UPDATE items SET ${sets.join(", ")}, updated_at = datetime('now') WHERE id = ?`)
       .bind(...Object.values(fields), id));
   }
   stmts.push(db.prepare(`SELECT ${LIST_COLS}, ${QUOTED_COL} FROM items i ${QUOTED_JOIN} WHERE i.id = ?`).bind(id));
@@ -315,6 +357,7 @@ async function api(req, env, url) {
 
   if (path === "/api/items" && method === "GET") return json(await listItems(db, url.searchParams));
   if (path === "/api/stats") return json(await stats(db));
+  if (path === "/api/home" && method === "GET") return json(await home(db));
   if (path === "/api/import" && method === "POST") {
     if (!Array.isArray(body.items) || body.items.length > 1000) return err(400, "Envía hasta 1000 elementos por petición");
     return json(await importItems(db, body.items));

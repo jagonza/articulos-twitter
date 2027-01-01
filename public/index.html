@@ -21,7 +21,6 @@
     <button class="btn primary add" id="importBtn">
       <span data-icon="plus"></span>Añadir
     </button>
-    <p class="small muted hidden" id="lastImport"></p>
 
     <div class="unread-box">
       <button class="unread" id="unreadBtn" data-view="unread">
@@ -51,16 +50,22 @@
       <div class="rows" id="authorList"></div>
     </section>
 
-    <footer class="foot">
-      <div class="more-wrap">
-        <button type="button" class="foot-btn" data-menu><span data-icon="download"></span>Exportar</button>
-        <div class="menu" role="menu">
-          <a role="menuitem" href="/api/export.json" download>JSON completo</a>
-          <a role="menuitem" href="/api/export.md?view=favorites" target="_blank" rel="noopener">Favoritos en Markdown</a>
-        </div>
+    <div class="side-foot">
+      <div class="last-import hidden" id="lastImport">
+        <p class="small"><span id="lastImportText"></span></p>
+        <button class="btn" id="importFromX" type="button">Importar de X</button>
       </div>
-      <a href="/logout"><span data-icon="logout"></span>Cerrar sesión</a>
-    </footer>
+      <footer class="foot">
+        <div class="more-wrap">
+          <button type="button" class="foot-btn" data-menu><span data-icon="download"></span>Exportar</button>
+          <div class="menu" role="menu">
+            <a role="menuitem" href="/api/export.json" download>JSON completo</a>
+            <a role="menuitem" href="/api/export.md?view=favorites" target="_blank" rel="noopener">Favoritos en Markdown</a>
+          </div>
+        </div>
+        <a href="/logout"><span data-icon="logout"></span>Cerrar sesión</a>
+      </footer>
+    </div>
   </aside>
 
   <main>
@@ -81,13 +86,14 @@
         <option value="updated">Tocados hace poco</option>
         <option value="random">Aleatorio</option>
       </select>
-      <div class="seg" role="group" aria-label="Vista">
+      <div class="seg" id="layoutSeg" role="group" aria-label="Vista">
         <button type="button" data-layout="cards" aria-pressed="true">Tarjetas</button>
         <button type="button" data-layout="list" aria-pressed="false">Lista</button>
       </div>
     </header>
 
 
+    <section class="home hidden" id="home" aria-label="Inicio"></section>
     <div class="filters" id="activeFilters"></div>
     <p class="summary muted" id="summary"></p>
     <section class="grid" id="grid"></section>

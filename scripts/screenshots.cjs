@@ -32,6 +32,12 @@ const password = (vars.match(/^APP_PASSWORD=(.*)$/m) || [])[1] || "cambia-esto";
     page.on("pageerror", (e) => errors.push(`${name}: ${e.message}`));
     await page.request.post(`${BASE}/api/login`, { data: { password } });
     await page.goto(BASE);
+    // La portada por defecto es Inicio: se saca aparte y luego se pasa a «Todo», que es la cuadrícula de siempre.
+    await page.waitForSelector("#home .home-read, #home .hrow");
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: path.join(outDir, `${name}-inicio.png`) });
+    // dispatchEvent: en el móvil la barra lateral está fuera de la pantalla y no se puede pulsar
+    await page.locator('#shelfViews [data-view="all"]').dispatchEvent("click");
     await page.waitForSelector(".card");
     await page.waitForTimeout(800);
     await page.screenshot({ path: path.join(outDir, `${name}-portada.png`) });

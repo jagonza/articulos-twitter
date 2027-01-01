@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS items (
     quoted_id       TEXT,                      -- id del tuit que cita (también guardado como elemento)
     thread          TEXT,                      -- JSON: hilo del autor en orden [{id, text, media, links}]
     thread_text     TEXT,                      -- texto del hilo, para la búsqueda
+    read_progress   INTEGER NOT NULL DEFAULT 0, -- 0–100: % leído en el lector (lo usa la portada Inicio)
+    progress_at     TEXT,                      -- cuándo se movió read_progress por última vez
     imported_at     TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );

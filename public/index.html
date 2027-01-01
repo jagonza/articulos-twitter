@@ -21,6 +21,7 @@
     <button class="btn primary add" id="importBtn">
       <span data-icon="plus"></span>Añadir
     </button>
+    <p class="small muted hidden" id="lastImport"></p>
 
     <div class="unread-box">
       <button class="unread" id="unreadBtn" data-view="unread">
@@ -71,6 +72,7 @@
       </div>
       <button class="btn primary add-top" id="importBtnTop" aria-label="Añadir" title="Añadir" data-icon="plus"></button>
       <select id="sort" aria-label="Ordenar">
+        <option value="saved">Guardados recientes</option>
         <option value="recent">Más recientes</option>
         <option value="oldest">Más antiguos</option>
         <option value="relevance">Relevancia</option>
@@ -127,6 +129,7 @@
       <span class="muted small">.zip del archivo de X (aunque pese gigas: se lee en tu navegador), like.js, o el JSON/CSV de tus guardados</span>
     </label>
     <div id="importResult" class="small"></div>
+    <button type="button" class="btn primary hidden" id="showNewBtn"></button>
     <details open>
       <summary>¿Cómo consigo mis favoritos?</summary>
       <ol class="small">
@@ -134,7 +137,7 @@
           Cuando llegue (puede tardar 24 h), sube el .zip o sólo <code>data/like.js</code>.</li>
         <li><b>Guardados o me gusta, con todos los datos</b> (recomendado: trae autor, enlaces reales, tuits citados y Artículos de X):
           <ol>
-            <li><button type="button" class="btn ghost" id="copyScriptBtn">📋 Copiar script</button></li>
+            <li><button type="button" class="btn ghost" id="copyScriptBtn">📋 Copiar script</button> <span class="small muted hidden" id="lastImportDlg"></span></li>
             <li>Abre en X tus guardados (<code>x.com/i/bookmarks</code>) o tus me gusta (<i>Historia → Me gusta</i>) y la consola del navegador (<kbd>Cmd</kbd>+<kbd>Opt</kbd>+<kbd>J</kbd>).</li>
             <li>Pega el script y pulsa Enter. La primera vez Chrome te pide escribir <code>allow pasting</code>.</li>
             <li>Sólo trae lo nuevo desde tu última importación. Al acabar descarga un JSON: súbelo aquí.</li>

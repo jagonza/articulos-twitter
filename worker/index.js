@@ -50,6 +50,8 @@ function ftsQuery(q) {
 }
 
 const SORTS = {
+  // las importaciones insertan en orden de guardado: la pk dice qué se guardó antes
+  saved: "i.pk DESC",
   recent: "CAST(i.id AS INTEGER) DESC",
   oldest: "CAST(i.id AS INTEGER) ASC",
   longest: "COALESCE(i.article_words, 0) DESC",
@@ -227,7 +229,7 @@ async function importItems(db, items) {
 // ------------------------------------------------------------------ resto de la API
 
 async function stats(db) {
-  const [counts, tags, authors] = await db.batch([
+  const [counts, tags, authors, last] = await db.batch([
     db.prepare(`SELECT
         SUM(archived = 0) AS "all", SUM(favorite = 1) AS favorites,
         SUM(is_read = 0 AND archived = 0 AND article_status = 'ok') AS unread,
@@ -239,11 +241,13 @@ async function stats(db) {
     db.prepare("SELECT j.value AS tag, COUNT(*) AS n FROM items, json_each(items.tags) j GROUP BY j.value ORDER BY n DESC, tag LIMIT 60"),
     db.prepare(`SELECT author_handle AS handle, MAX(author_name) AS name, MAX(author_avatar) AS avatar, COUNT(*) AS n
       FROM items WHERE author_handle IS NOT NULL GROUP BY author_handle ORDER BY n DESC LIMIT 15`),
+    // última vez que X trajo algo (guardados o me gusta), para avisar de cuánto hace
+    db.prepare("SELECT MAX(imported_at) AS last FROM items WHERE sources LIKE '%bookmark%' OR sources LIKE '%like%'"),
   ]);
   const c = counts.results[0];
   const { words_unread, ...views } = c;
   for (const k in views) views[k] = views[k] || 0;
-  return { counts: views, words_unread: words_unread || 0, tags: tags.results, authors: authors.results };
+  return { counts: views, words_unread: words_unread || 0, tags: tags.results, authors: authors.results, last_import: last.results[0].last };
 }
 
 async function patchItem(db, id, body) {
@@ -316,6 +320,20 @@ async function api(req, env, url) {
     return json(await importItems(db, body.items));
   }
   if (path === "/api/known-ids" && method === "GET") return json(await knownIds(db));
+  // El script de X manda aquí los tuits que aún no tienen hilo o texto de Artículo completos (de 8 en 8).
+  if (path === "/api/complete" && method === "POST") {
+    if (!Array.isArray(body.items)) return err(400, "Envía una lista de elementos");
+    if (body.items.length > 8) return err(400, "Envía hasta 8 elementos");
+    const done = [], failed = [], found = [];
+    for (const it of body.items) {
+      const id = String(it?.id || "");
+      if (!/^\d+$/.test(id)) { failed.push(id); continue; }
+      try { found.push(...await fetchTweet(id, it.source)); done.push(id); }
+      catch { failed.push(id); } // un fallo no para a los demás
+    }
+    if (found.length) await importItems(db, found);
+    return json({ done, failed });
+  }
   if (path === "/api/add" && method === "POST") return addByLink(db, body.url);
   if (path === "/api/export.json") {
     const { results } = await db.prepare("SELECT * FROM items ORDER BY CAST(id AS INTEGER) DESC").all();

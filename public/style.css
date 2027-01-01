@@ -152,6 +152,7 @@ select, .btn, .icon-btn {
 .btn.ghost:hover, .icon-btn:hover { border-color: var(--accent); }
 .btn.danger { color: #c92a2a; }
 .only-mobile { display: none; }
+.stale { color: var(--accent); }
 .add-top { display: none; width: 42px; height: 42px; padding: 0; align-items: center; justify-content: center; flex: none; }
 .add-top svg.i { width: 20px; height: 20px; }
 .topbar #menuBtn svg.i { width: 20px; height: 20px; }

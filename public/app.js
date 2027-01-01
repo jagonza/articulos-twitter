@@ -67,7 +67,7 @@ const SOURCE_LABEL = { like: "me gusta", bookmark: "guardado", quoted: "citado",
 
 // Tarjetas o lista: la última que eligió la persona (si el navegador deja guardarla).
 const loadLayout = () => { try { return localStorage.getItem("layout") === "list" ? "list" : "cards"; } catch { return "cards"; } };
-const state = { view: "all", q: "", tag: "", author: "", sort: "recent", layout: loadLayout(), items: [], total: 0, focus: -1, open: null };
+const state = { view: "all", q: "", tag: "", author: "", sort: "saved", layout: loadLayout(), items: [], total: 0, focus: -1, open: null };
 
 // ------------------------------------------------------------------ carga
 
@@ -95,6 +95,23 @@ async function loadStats() {
   $("#unreadTime").textContent = !unread ? "" : hours ? `unas ${hours} h de lectura` : "menos de una hora";
   renderFacets();
   $("#empty").classList.toggle("hidden", s.counts.all + s.counts.archived > 0);
+  paintLastImport(s.last_import);
+}
+
+// «Última importación: hoy / ayer / hace N días»; con más de 14 días se resalta.
+function lastImportText(iso) {
+  if (!iso) return null;
+  const days = Math.floor((Date.now() - new Date(iso.replace(" ", "T") + "Z")) / 864e5);
+  const when = days <= 0 ? "hoy" : days === 1 ? "ayer" : `hace ${days} días`;
+  return { text: `Última importación: ${when}`, stale: days > 14 };
+}
+function paintLastImport(iso) {
+  const info = lastImportText(iso);
+  for (const el of [$("#lastImport"), $("#lastImportDlg")]) {
+    el.classList.toggle("hidden", !info);
+    el.classList.toggle("stale", !!info?.stale);
+    if (info) el.textContent = el.id === "lastImportDlg" ? `(${info.text.toLowerCase()})` : info.text;
+  }
 }
 
 // Etiquetas y autores: se ven los primeros; el resto se despliega al pulsar «Ver las N…», sin pedir nada nuevo.
@@ -662,6 +679,7 @@ function syncItem(full) {
 
 function openImport() {
   $("#importResult").textContent = "";
+  $("#showNewBtn").classList.add("hidden");
   $("#addError").classList.add("hidden");
   $("#importDlg").showModal();
   // En escritorio el foco va al campo; en el móvil no, para que no salte el teclado.
@@ -692,19 +710,27 @@ async function addLink(e) {
 
 const CHUNK = 500;
 
+// Sube una lista ya leída en trozos (la misma ruta sirve para un fichero y para la pestaña de X).
+async function importParsed(items, onProgress = () => {}) {
+  const total = { found: items.length, added: 0, updated: 0 };
+  for (let i = 0; i < items.length; i += CHUNK) {
+    onProgress(Math.min(i + CHUNK, items.length), items.length);
+    const r = await api("/api/import", { method: "POST", body: JSON.stringify({ items: items.slice(i, i + CHUNK) }) });
+    total.added += r.added; total.updated += r.updated;
+  }
+  return total;
+}
+
 async function uploadFiles(files) {
   const out = [];
+  let added = 0;
   const show = (extra = "") => { $("#importResult").innerHTML = out.join("<br>") + (extra ? `<br>${extra}` : ""); };
   for (const f of files) {
     try {
       show(`⏳ Leyendo <b>${esc(f.name)}</b>…`);
       const items = await parseFile(f, (msg) => show(`⏳ ${esc(msg)}`));
-      const total = { found: items.length, added: 0, updated: 0 };
-      for (let i = 0; i < items.length; i += CHUNK) {
-        show(`⏳ Subiendo <b>${esc(f.name)}</b>: ${Math.min(i + CHUNK, items.length)}/${items.length}`);
-        const r = await api("/api/import", { method: "POST", body: JSON.stringify({ items: items.slice(i, i + CHUNK) }) });
-        total.added += r.added; total.updated += r.updated;
-      }
+      const total = await importParsed(items, (n, all) => show(`⏳ Subiendo <b>${esc(f.name)}</b>: ${n}/${all}`));
+      added += total.added;
       out.push(`✅ <b>${esc(f.name)}</b>: ${total.found} encontrados, ${total.added} nuevos, ${total.updated} actualizados`);
     } catch (e) {
       out.push(`❌ <b>${esc(f.name)}</b>: ${esc(e.message)}`);
@@ -712,6 +738,20 @@ async function uploadFiles(files) {
     show();
   }
   await refresh();
+  // «Ver los N nuevos»: los recién importados quedan arriba en «Guardados recientes»
+  if (added) {
+    $("#showNewBtn").textContent = `Ver los ${added} nuevos`;
+    $("#showNewBtn").classList.remove("hidden");
+  }
+}
+
+// Cierra el diálogo y enseña lo recién importado: sin filtros ni búsqueda, orden «Guardados recientes».
+function showNew() {
+  $("#importDlg").close();
+  Object.assign(state, { view: "all", q: "", tag: "", author: "", sort: "saved" });
+  $("#q").value = "";
+  $("#sort").value = "saved";
+  refresh();
 }
 
 // ------------------------------------------------------------------ eventos
@@ -792,6 +832,7 @@ $("#copyScriptBtn").onclick = async (e) => {
   }
 };
 $("#importBtn").onclick = openImport;
+$("#showNewBtn").onclick = showNew;
 $("#importBtnTop").onclick = openImport;
 $("#addForm").onsubmit = addLink;
 $("#moreBtn").onclick = () => load(true);
@@ -825,7 +866,7 @@ paintTheme();
 let qt;
 $("#q").addEventListener("input", (e) => {
   clearTimeout(qt);
-  qt = setTimeout(() => { state.q = e.target.value.trim(); if (state.q && state.sort === "recent") { state.sort = "relevance"; $("#sort").value = "relevance"; } load(); }, 250);
+  qt = setTimeout(() => { state.q = e.target.value.trim(); if (state.q && (state.sort === "recent" || state.sort === "saved")) { state.sort = "relevance"; $("#sort").value = "relevance"; } load(); }, 250);
 });
 
 $("#surpriseBtn").onclick = async () => {

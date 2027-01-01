@@ -69,7 +69,7 @@ const pick = (d, ...keys) => {
   return null;
 };
 
-function normalizeGeneric(d, source) {
+export function normalizeGeneric(d, source) {
   const legacy = d.legacy && typeof d.legacy === "object" ? d.legacy : null;
   if (legacy) { // respuesta cruda de la API GraphQL
     const user = pick(d, "core.user_results.result.legacy") || {};
@@ -92,7 +92,7 @@ function normalizeGeneric(d, source) {
   media = media.map((m) => (typeof m === "object" ? m.media_url_https || m.original || m.url : m));
   const url = pick(d, "url", "tweet_url", "link");
   const ownSource = ["like", "bookmark", "quoted"].includes(d.source) ? d.source : source;
-  return item(id, text, ownSource, {
+  const out = item(id, text, ownSource, {
     author_handle: pick(d, "author_handle", "screen_name", "username", "user.screen_name", "author.screen_name", "user_handle"),
     author_name: pick(d, "author_name", "name", "user.name", "author.name", "user_name"),
     author_avatar: pick(d, "author_avatar", "profile_image_url", "user.profile_image_url_https", "author.profile_image_url"),
@@ -103,6 +103,9 @@ function normalizeGeneric(d, source) {
     x_article: d.x_article && typeof d.x_article === "object" ? d.x_article : null,
     thread: d.thread,
   });
+  // Lo que Tweetshelf debe completar después con su Worker (ver export_x.js)
+  if (d.complete === true) out.complete = true;
+  return out;
 }
 
 function parseCsv(text) {

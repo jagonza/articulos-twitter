@@ -812,17 +812,27 @@ async function importReceived(payload, packed) {
   const out = $("#importResult");
   sessionStorage.setItem("tweetshelf-import", packed);
   $("#receiveBtn").classList.add("hidden");
-  const items = (payload.items || []).map((d) => normalizeGeneric(d, payload.source || "bookmark")).filter(Boolean);
-  const toComplete = items.filter((it) => it.complete).map((it) => ({ id: it.id, source: it.source }));
-  out.innerHTML = `⏳ Importando ${items.length} tuits de X…`;
-  const total = await importParsed(items, (n, all) => { out.innerHTML = `⏳ Importando: ${n}/${all}`; });
-  await finishCompletion(toComplete, total);
-  localStorage.removeItem("tweetshelf-import-key");
-  sessionStorage.removeItem("tweetshelf-import");
-  await refresh();
-  if (total.added) {
-    $("#showNewBtn").textContent = `Ver los ${total.added} nuevos`;
-    $("#showNewBtn").classList.remove("hidden");
+  try {
+    const items = (payload.items || []).map((d) => normalizeGeneric(d, payload.source || "bookmark")).filter(Boolean);
+    const toComplete = items.filter((it) => it.complete).map((it) => ({ id: it.id, source: it.source }));
+    out.innerHTML = `⏳ Importando ${items.length} tuits de X…`;
+    const total = await importParsed(items, (n, all) => { out.innerHTML = `⏳ Importando: ${n}/${all}`; });
+    await finishCompletion(toComplete, total);
+    localStorage.removeItem("tweetshelf-import-key");
+    sessionStorage.removeItem("tweetshelf-import");
+    await refresh();
+    if (total.added) {
+      $("#showNewBtn").textContent = `Ver los ${total.added} nuevos`;
+      $("#showNewBtn").classList.remove("hidden");
+    }
+  } catch (e) {
+    // Sin esto el diálogo se queda en el último paso sin decir nada. Se deja reintentar a mano.
+    sessionStorage.removeItem("tweetshelf-import");
+    out.innerHTML = `❌ No se ha podido importar: ${esc(e.message || "error desconocido")}`;
+    const btn = $("#receiveBtn");
+    btn.textContent = "Reintentar importación";
+    btn.classList.remove("hidden");
+    btn.onclick = () => importReceived(payload, packed);
   }
 }
 

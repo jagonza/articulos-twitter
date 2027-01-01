@@ -38,6 +38,9 @@
   // Ids que ya tiene Tweetshelf ({ bookmark: [...], like: [...] }). Los pone la app al pulsar «Copiar script»;
   // si el script se copia a mano llega null y se exporta la lista entera.
   const KNOWN = /*__TWEETSHELF_KNOWN__*/null;
+  // Dónde está Tweetshelf y la clave de esta copia del script; si no vienen (copiado a mano), se descarga el JSON.
+  const TS = /*__TWEETSHELF_ORIGIN__*/null;
+  const TS_KEY = /*__TWEETSHELF_KEY__*/null;
   if (!KNOWN && !confirm("Tweetshelf: este script no se ha copiado desde la app, así que no sabe qué tienes ya y exportará la lista entera. ¿Seguimos?"))
     return log("Cancelado.");
 
@@ -517,132 +520,6 @@
     }
   }
 
-  // ---------------------------------------------------------------- texto completo, hilos y artículos
-
-  const PHASE2_OPS = ["TweetResultByRestId", "TweetDetail", "ArticleByTweetId"];
-
-  // Busca en una respuesta el tuit con ese id (TweetDetail devuelve la conversación entera).
-  function findTweet(json, id) {
-    let hit = null;
-    (function walk(o) {
-      if (hit || !o || typeof o !== "object") return;
-      const t = unwrap(o);
-      if (t?.rest_id === id && isTweet(t)) { hit = t; return; }
-      for (const k in o) walk(o[k]);
-    })(json);
-    return hit;
-  }
-
-  const detailVars = (id) => (api.modern
-    ? { focalTweetId: id, rankingMode: "Relevance", referrer: "tweet", withFocalTweet: true }
-    : { focalTweetId: id, with_rux_injections: false, rankingMode: "Relevance", includePromotedContent: false,
-      withCommunity: true, withQuickPromoteEligibilityTweetFields: false, withBirdwatchNotes: false, withVoice: true });
-
-  async function fetchFullTweet(found, id) {
-    if (found.TweetResultByRestId) {
-      const vars = api.modern ? { restId: id, withFocalTweet: true }
-        : { tweetId: id, withCommunity: false, includePromotedContent: false, withVoice: false };
-      return findTweet(await gql("TweetResultByRestId", found.TweetResultByRestId, vars), id);
-    }
-    return findTweet(await gql("TweetDetail", found.TweetDetail, detailVars(id)), id);
-  }
-
-  // El cuerpo de un Artículo de X. La web nueva lo pide aparte (ArticleByTweetId).
-  async function fetchArticleText(found, id) {
-    if (!found.ArticleByTweetId) return null;
-    const data = await gql("ArticleByTweetId", found.ArticleByTweetId, { restId: id });
-    let art = null;
-    (function walk(o) {
-      if (art || !o || typeof o !== "object") return;
-      if (get(o, "contentState") || typeof get(o, "plainText") === "string") { art = o; return; }
-      for (const k in o) walk(o[k]);
-    })(data);
-    return articleText(art);
-  }
-
-  // Pasa a un elemento lo que trae la versión completa de su tuit (texto entero y cuerpo del artículo).
-  function applyFull(it, full) {
-    if (!full) return false;
-    let fixed = false;
-    if (it._fromPage) {
-      // Lo leído de la página es un apaño: si X da el tuit entero, se queda con todo menos la fuente.
-      const { source: _s, _threadRoot, _needsFull, ...rest } = full;
-      Object.assign(it, rest);
-      if (_threadRoot) it._threadRoot = _threadRoot;
-      else delete it._threadRoot;
-      delete it._fromPage;
-      return true;
-    }
-    if (full.text && full.text !== it.text) { it.text = full.text; it.links = full.links; fixed = true; }
-    if (full.x_article?.text) {
-      const fresh = Object.fromEntries(Object.entries(full.x_article).filter(([, v]) => v));
-      it.x_article = { ...it.x_article, ...fresh };
-      fixed = true;
-    }
-    return fixed;
-  }
-
-  // Un elemento: su hilo (si es de un autor que sigue en su propia conversación) y su texto completo.
-  // Un fallo sólo se registra: el elemento cuenta como terminado, igual que si no tuviera hilo.
-  const stats = { threads: 0, texts: 0 };
-  async function completeItem(found, it) {
-    if (it._fromPage && (found.TweetResultByRestId || found.TweetDetail)) {
-      try {
-        const raw = await fetchFullTweet(found, it.id);
-        const full = toItem(raw, it.source);
-        if (full) {
-          const quoted = full._quoted;
-          delete full._quoted;
-          applyFull(it, full);
-          if (quoted && !items.has(quoted.rest_id)) addTweet(quoted, "quoted");
-        }
-      } catch (e) { log(`No he podido completar ${it.id}: ${e.message}`); }
-      await sleep(700);
-    }
-    if (it._threadRoot && found.TweetDetail) {
-      try {
-        const data = await gql("TweetDetail", found.TweetDetail, detailVars(it._threadRoot));
-        const byId = {};
-        (function walk(o) {
-          if (!o || typeof o !== "object") return;
-          const t = unwrap(o);
-          if (isTweet(t) && !byId[t.rest_id]) byId[t.rest_id] = t;
-          for (const k in o) walk(o[k]);
-        })(data);
-        // Sube mientras el tuit responda al mismo autor y luego baja por sus respuestas a sí mismo.
-        let cur = byId[it._threadRoot] || byId[it.id];
-        while (cur && byId[parentOf(cur)] && authorOf(byId[parentOf(cur)]) === authorOf(cur)) cur = byId[parentOf(cur)];
-        const chain = [];
-        while (cur && chain.length < 100) {
-          chain.push(cur);
-          const prev = cur;
-          cur = Object.values(byId).find((t) => parentOf(t) === prev.rest_id && authorOf(t) === authorOf(prev));
-        }
-        if (chain.length > 1 && chain.some((t) => t.rest_id === it.id)) {
-          it.thread = chain.map((t) => toItem(t, it.source)).map((t) => ({ id: t.id, text: t.text, media: t.media, links: t.links }));
-          stats.threads++;
-        }
-        if (it._needsFull && byId[it.id] && applyFull(it, toItem(byId[it.id], it.source))) delete it._needsFull;
-      } catch (e) { log(`No he podido traer el hilo de ${it.id}: ${e.message}`); }
-      await sleep(700);
-    }
-    if (it._needsFull && (found.TweetResultByRestId || found.TweetDetail)) {
-      try {
-        if (applyFull(it, toItem(await fetchFullTweet(found, it.id), it.source))) stats.texts++;
-      } catch (e) { log(`No he podido completar ${it.id}: ${e.message}`); }
-      await sleep(700);
-    }
-    if (it.x_article && !it.x_article.text) {
-      try {
-        const text = await fetchArticleText(found, it.id);
-        if (text) { it.x_article.text = text; stats.texts++; }
-      } catch (e) { log(`No he podido traer el Artículo de ${it.id}: ${e.message}`); }
-      await sleep(700);
-    }
-    delete it._needsFull;
-    delete it._fromPage;
-  }
-
   // ---------------------------------------------------------------- plan B: leer la página mientras baja
 
   // Baja la lista: en la web nueva no siempre se desplaza la ventana, así que también se lleva el último tuit a la vista.
@@ -732,52 +609,64 @@
     "Comprueba que estás en tus guardados o me gusta, con la lista a la vista. Si sigue igual, X ha vuelto a cambiar la web: avisa para arreglar el script.");
   if (!reachedEnd) return log("He parado antes de llegar a lo que ya tienes, así que no descargo nada (quedaría un hueco).", "Vuelve a lanzar el script.");
   if (!order.length) return log(`No hay nada nuevo desde la última vez (he mirado ${listSeen} tuits y ya los tenías todos).`);
-  log(`${order.length} ${source === "like" ? "me gusta" : "guardados"} nuevos. Ahora completo hilos y textos, del más antiguo al más reciente…`);
+  log(`${order.length} ${source === "like" ? "me gusta" : "guardados"} nuevos. Preparo la entrega…`);
 
-  // Fase 2: completar del más antiguo al más reciente. Si se corta, lo terminado queda pegado a lo que ya había.
-  let found = {};
-  try { found = await findQueries(PHASE2_OPS.filter((op) => api.modern || op !== "ArticleByTweetId")); }
-  catch (e) { log(`No he podido completar los textos largos o los hilos (${e.message}).`); }
-  const withThread = [...items.values()].filter((it) => it._threadRoot).length;
-  const withLong = [...items.values()].filter((it) => it._needsFull || it._fromPage).length;
-  if (withThread && !found.TweetDetail) log(`Hay ${withThread} posibles hilos, pero no encuentro cómo pedirlos.`,
-    "Abre un tuit cualquiera, vuelve a esta lista y lanza el script otra vez.");
-  if (withLong && !found.TweetResultByRestId && !found.TweetDetail) log("No encuentro cómo pedir los tuits completos; algunos textos quedarán recortados.",
-    "Abre un tuit cualquiera, vuelve a esta lista y lanza el script otra vez.");
-
-  const done = [];
-  for (const id of [...order].reverse()) {
-    if (window.__stopExport) break;
-    const it = items.get(id);
-    await completeItem(found, it);
-    const q = it.quoted_id && items.get(it.quoted_id);
-    if (q?.source === "quoted") await completeItem(found, q);
-    done.push(id);
-    if (done.length % 10 === 0) log(`${done.length}/${order.length} completados…`);
-  }
-  if (!done.length) return log("Parado antes de completar ninguno; no descargo nada.");
-  log(`Hilos encontrados: ${stats.threads}. Textos completados: ${stats.texts}.`);
-
-  // Lo terminado, del más antiguo al más reciente. Un citado que sólo llegó por citar va justo antes del tuit que lo cita.
+  // Del más antiguo al más reciente; un citado que sólo llegó por citar va justo antes del tuit que lo cita.
   const list = [];
   const placed = new Set();
-  for (const id of done) {
+  for (const id of [...order].reverse()) {
     const it = items.get(id);
     const q = it.quoted_id && items.get(it.quoted_id);
     if (q?.source === "quoted" && !placed.has(q.id)) { list.push(q); placed.add(q.id); }
     list.push(it);
     placed.add(id);
   }
+  // Lo que Tweetshelf debe completar con su Worker (hilos, tuits largos y textos de Artículos).
+  for (const it of list) {
+    if (it._threadRoot || it._needsFull || it._fromPage || (it.x_article && !it.x_article.text)) it.complete = true;
+  }
   list.forEach((it) => { delete it._needsFull; delete it._threadRoot; delete it._fromPage; });
   const quotedCount = list.filter((i) => i.source === "quoted").length;
-  const blob = new Blob([JSON.stringify({ source, exported_at: new Date().toISOString(), items: list }, null, 2)], { type: "application/json" });
-  const a = Object.assign(document.createElement("a"), {
-    href: URL.createObjectURL(blob),
-    download: `${source === "like" ? "megusta" : "guardados"}-${new Date().toISOString().slice(0, 10)}.json`,
-  });
-  document.body.appendChild(a);
-  a.click();
   const threadCount = list.filter((i) => i.thread).length;
-  log(`Listo: ${list.length - quotedCount} ${source === "like" ? "me gusta" : "guardados"} y ${quotedCount} tuits citados exportados${threadCount ? `, con ${threadCount} hilos` : ""}.`);
-  if (done.length < order.length) log(`Parado: exporto los ${done.length} más antiguos de ${order.length}; vuelve a lanzar el script para el resto.`);
+  const summary = `${list.length - quotedCount} ${source === "like" ? "me gusta" : "guardados"} y ${quotedCount} tuits citados${threadCount ? `, con ${threadCount} hilos` : ""}`;
+
+  const payload = { key: TS_KEY, source, exported_at: new Date().toISOString(), items: list };
+  const download = () => {
+    const { key: _key, ...file } = payload;
+    const blob = new Blob([JSON.stringify(file, null, 2)], { type: "application/json" });
+    const a = Object.assign(document.createElement("a"), {
+      href: URL.createObjectURL(blob),
+      download: `${source === "like" ? "megusta" : "guardados"}-${new Date().toISOString().slice(0, 10)}.json`,
+    });
+    document.body.appendChild(a);
+    a.click();
+  };
+
+  // Sin Tweetshelf de origen o sin compresión del navegador: el JSON de siempre.
+  if (!TS || !TS_KEY || typeof CompressionStream === "undefined") {
+    download();
+    return log(`Listo: ${summary} exportados. Súbelo a Tweetshelf.`);
+  }
+  const packed = await gzipB64url(JSON.stringify(payload));
+  if (packed.length > 1500000) {
+    download();
+    return log("Son demasiados para pasarlos por el enlace; sube el JSON a mano en Tweetshelf.");
+  }
+  log(`Llevando ${summary} a Tweetshelf…`);
+  // Si la página no cambia a Tweetshelf en 5 s (X lo impide), se descarga el JSON.
+  setTimeout(() => {
+    if (location.origin === TS) return;
+    download();
+    log("No se ha abierto Tweetshelf: he descargado el JSON; súbelo a mano.");
+  }, 5000);
+  location.assign(`${TS}/#/importar=${packed}`);
+
+  // Comprimido y en base64url: el fragmento (#…) no lo ve ningún servidor y cabe en el enlace.
+  async function gzipB64url(text) {
+    const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
+    const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
 })();

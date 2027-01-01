@@ -138,13 +138,13 @@ function toElement(t, source) {
 }
 
 // Respuesta de FxTwitter (/2/thread/<id>) → elementos: el tuit pedido (con su hilo, si lo hay) y su cita.
-export function itemsFromFx(data) {
+export function itemsFromFx(data, source = "link") {
   if (data?.code !== 200 || !data.status || data.status.type === "tombstone") throw new Error("FxTwitter sin tuit");
   const main = data.status;
   const author = main.author?.screen_name;
   // El hilo son los tuits del mismo autor, en orden; el pedido va dentro. Con menos de dos no es hilo.
   const same = (data.thread || []).filter((t) => t?.id && t.author?.screen_name === author);
-  const item = toElement(main, "link");
+  const item = toElement(main, source);
   if (same.length >= 2) {
     item.thread = same.map((t) => ({
       id: String(t.id), text: String(t.text || ""),
@@ -157,16 +157,16 @@ export function itemsFromFx(data) {
   return items;
 }
 
-async function fromFxTwitter(id) {
+async function fromFxTwitter(id, source) {
   const r = await fetch(`https://api.fxtwitter.com/2/thread/${id}`, { headers: { "User-Agent": UA, Accept: "application/json" } });
   if (!r.ok) throw new Error(`FxTwitter ${r.status}`);
-  return itemsFromFx(await r.json());
+  return itemsFromFx(await r.json(), source);
 }
 
 // Syndication de X (respaldo): sólo el tuit, su cita y la portada del Artículo, sin hilo ni texto del Artículo.
 const syndicationToken = (id) => ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, "");
 
-async function fromSyndication(id) {
+async function fromSyndication(id, source) {
   const r = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=${syndicationToken(id)}&lang=es`,
     { headers: { "User-Agent": UA, Accept: "application/json" } });
   if (!r.ok) throw new Error(`syndication ${r.status}`);
@@ -182,16 +182,18 @@ async function fromSyndication(id) {
     article: s.article ? { id: s.article.id, title: s.article.title, preview_text: s.article.preview_text,
       cover_media: s.article.cover_media } : null,
   });
-  const items = [toElement(norm(t), "link")];
+  const items = [toElement(norm(t), source)];
   if (t.quoted_tweet?.id_str) items.push(toElement(norm(t.quoted_tweet), "quoted"));
   return items;
 }
 
 // Devuelve los elementos a guardar (el tuit primero) o lanza si ninguna fuente responde.
-export async function fetchTweet(id) {
+// source dice de dónde viene el tuit pedido (la cita siempre es «quoted»); un valor raro cae en «bookmark».
+export async function fetchTweet(id, source = "link") {
+  const src = ["bookmark", "like", "link"].includes(source) ? source : "bookmark";
   try {
-    return await fromFxTwitter(id);
+    return await fromFxTwitter(id, src);
   } catch {
-    return fromSyndication(id);
+    return fromSyndication(id, src);
   }
 }

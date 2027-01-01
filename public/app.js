@@ -1,5 +1,5 @@
 // Tweetshelf: interfaz en JS sin dependencias.
-import { parseFile } from "./importers.js";
+import { parseFile, normalizeGeneric } from "./importers.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const api = async (path, opts = {}) => {
@@ -67,7 +67,7 @@ const SOURCE_LABEL = { like: "me gusta", bookmark: "guardado", quoted: "citado",
 
 // Tarjetas o lista: la última que eligió la persona (si el navegador deja guardarla).
 const loadLayout = () => { try { return localStorage.getItem("layout") === "list" ? "list" : "cards"; } catch { return "cards"; } };
-const state = { view: "all", q: "", tag: "", author: "", sort: "recent", layout: loadLayout(), items: [], total: 0, focus: -1, open: null };
+const state = { view: "all", q: "", tag: "", author: "", sort: "saved", layout: loadLayout(), items: [], total: 0, focus: -1, open: null };
 
 // ------------------------------------------------------------------ carga
 
@@ -95,6 +95,23 @@ async function loadStats() {
   $("#unreadTime").textContent = !unread ? "" : hours ? `unas ${hours} h de lectura` : "menos de una hora";
   renderFacets();
   $("#empty").classList.toggle("hidden", s.counts.all + s.counts.archived > 0);
+  paintLastImport(s.last_import);
+}
+
+// «Última importación: hoy / ayer / hace N días»; con más de 14 días se resalta.
+function lastImportText(iso) {
+  if (!iso) return null;
+  const days = Math.floor((Date.now() - new Date(iso.replace(" ", "T") + "Z")) / 864e5);
+  const when = days <= 0 ? "hoy" : days === 1 ? "ayer" : `hace ${days} días`;
+  return { text: `Última importación: ${when}`, stale: days > 14 };
+}
+function paintLastImport(iso) {
+  const info = lastImportText(iso);
+  for (const el of [$("#lastImport"), $("#lastImportDlg")]) {
+    el.classList.toggle("hidden", !info);
+    el.classList.toggle("stale", !!info?.stale);
+    if (info) el.textContent = el.id === "lastImportDlg" ? `(${info.text.toLowerCase()})` : info.text;
+  }
 }
 
 // Etiquetas y autores: se ven los primeros; el resto se despliega al pulsar «Ver las N…», sin pedir nada nuevo.
@@ -662,6 +679,7 @@ function syncItem(full) {
 
 function openImport() {
   $("#importResult").textContent = "";
+  $("#showNewBtn").classList.add("hidden");
   $("#addError").classList.add("hidden");
   $("#importDlg").showModal();
   // En escritorio el foco va al campo; en el móvil no, para que no salte el teclado.
@@ -692,19 +710,27 @@ async function addLink(e) {
 
 const CHUNK = 500;
 
+// Sube una lista ya leída en trozos (la misma ruta sirve para un fichero y para la pestaña de X).
+async function importParsed(items, onProgress = () => {}) {
+  const total = { found: items.length, added: 0, updated: 0 };
+  for (let i = 0; i < items.length; i += CHUNK) {
+    onProgress(Math.min(i + CHUNK, items.length), items.length);
+    const r = await api("/api/import", { method: "POST", body: JSON.stringify({ items: items.slice(i, i + CHUNK) }) });
+    total.added += r.added; total.updated += r.updated;
+  }
+  return total;
+}
+
 async function uploadFiles(files) {
   const out = [];
+  let added = 0;
   const show = (extra = "") => { $("#importResult").innerHTML = out.join("<br>") + (extra ? `<br>${extra}` : ""); };
   for (const f of files) {
     try {
       show(`⏳ Leyendo <b>${esc(f.name)}</b>…`);
       const items = await parseFile(f, (msg) => show(`⏳ ${esc(msg)}`));
-      const total = { found: items.length, added: 0, updated: 0 };
-      for (let i = 0; i < items.length; i += CHUNK) {
-        show(`⏳ Subiendo <b>${esc(f.name)}</b>: ${Math.min(i + CHUNK, items.length)}/${items.length}`);
-        const r = await api("/api/import", { method: "POST", body: JSON.stringify({ items: items.slice(i, i + CHUNK) }) });
-        total.added += r.added; total.updated += r.updated;
-      }
+      const total = await importParsed(items, (n, all) => show(`⏳ Subiendo <b>${esc(f.name)}</b>: ${n}/${all}`));
+      added += total.added;
       out.push(`✅ <b>${esc(f.name)}</b>: ${total.found} encontrados, ${total.added} nuevos, ${total.updated} actualizados`);
     } catch (e) {
       out.push(`❌ <b>${esc(f.name)}</b>: ${esc(e.message)}`);
@@ -712,6 +738,108 @@ async function uploadFiles(files) {
     show();
   }
   await refresh();
+  // «Ver los N nuevos»: los recién importados quedan arriba en «Guardados recientes»
+  if (added) {
+    $("#showNewBtn").textContent = `Ver los ${added} nuevos`;
+    $("#showNewBtn").classList.remove("hidden");
+  }
+}
+
+// Cierra el diálogo y enseña lo recién importado: sin filtros ni búsqueda, orden «Guardados recientes».
+function showNew() {
+  $("#importDlg").close();
+  Object.assign(state, { view: "all", q: "", tag: "", author: "", sort: "saved" });
+  $("#q").value = "";
+  $("#sort").value = "saved";
+  refresh();
+}
+
+// ------------------------------------------------------------------ recibir de X (export_x.js)
+
+// El script pasa los tuits en el enlace (#/importar=…), comprimidos. Se quita del enlace en seguida.
+function takeIncoming() {
+  const m = location.hash.match(/^#\/importar=(.+)$/);
+  if (!m) return null;
+  history.replaceState(null, "", location.pathname + location.search);
+  return m[1];
+}
+
+async function gunzipB64url(packed) {
+  const bin = atob(packed.replace(/-/g, "+").replace(/_/g, "/"));
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).text();
+}
+
+// Si la clave coincide con la de «Copiar script» se importa sin preguntar; si no, Javier confirma.
+async function receiveFromX(packed, trusted = false) {
+  const out = $("#importResult");
+  $("#importDlg").showModal();
+  $("#showNewBtn").classList.add("hidden");
+  $("#receiveBtn").classList.add("hidden");
+  let payload;
+  try { payload = JSON.parse(await gunzipB64url(packed)); }
+  catch {
+    out.innerHTML = "❌ No he podido leer lo que llegó de X. Vuelve a lanzar el script.";
+    return;
+  }
+  const mine = payload.key && payload.key === localStorage.getItem("tweetshelf-import-key");
+  if (trusted || mine) return importReceived(payload, packed);
+  out.innerHTML = `Han llegado ${(payload.items || []).length} tuits de X.`;
+  const btn = $("#receiveBtn");
+  btn.classList.remove("hidden");
+  btn.onclick = () => importReceived(payload, packed);
+}
+
+// Completa en tandas de 8 (Worker: /api/complete) con 500 ms entre tandas; devuelve lo hecho y lo que falló.
+async function completeAll(list, onProgress) {
+  const done = [], failed = [];
+  for (let i = 0; i < list.length; i += 8) {
+    const batch = list.slice(i, i + 8);
+    try {
+      const r = await api("/api/complete", { method: "POST", body: JSON.stringify({ items: batch }) });
+      done.push(...r.done); failed.push(...r.failed);
+    } catch {
+      failed.push(...batch.map((b) => b.id));
+    }
+    onProgress(Math.min(i + 8, list.length), list.length);
+    if (i + 8 < list.length) await new Promise((res) => setTimeout(res, 500));
+  }
+  return { done, failed };
+}
+
+async function importReceived(payload, packed) {
+  const out = $("#importResult");
+  sessionStorage.setItem("tweetshelf-import", packed);
+  $("#receiveBtn").classList.add("hidden");
+  const items = (payload.items || []).map((d) => normalizeGeneric(d, payload.source || "bookmark")).filter(Boolean);
+  const toComplete = items.filter((it) => it.complete).map((it) => ({ id: it.id, source: it.source }));
+  out.innerHTML = `⏳ Importando ${items.length} tuits de X…`;
+  const total = await importParsed(items, (n, all) => { out.innerHTML = `⏳ Importando: ${n}/${all}`; });
+  await finishCompletion(toComplete, total);
+  localStorage.removeItem("tweetshelf-import-key");
+  sessionStorage.removeItem("tweetshelf-import");
+  await refresh();
+  if (total.added) {
+    $("#showNewBtn").textContent = `Ver los ${total.added} nuevos`;
+    $("#showNewBtn").classList.remove("hidden");
+  }
+}
+
+// Completa lo pendiente y enseña el resultado; «Reintentar» repite sólo lo que falló.
+async function finishCompletion(list, total) {
+  const out = $("#importResult");
+  const byId = new Map(list.map((b) => [b.id, b]));
+  const { done, failed } = await completeAll(list, (n, all) => { out.innerHTML = `⏳ Completando hilos y Artículos: ${n}/${all}`; });
+  const retry = failed.map((id) => byId.get(id)).filter(Boolean);
+  const retryBtn = $("#retryBtn");
+  out.innerHTML = `✅ <b>${total.added} nuevos</b>, ${total.updated} actualizados${done.length ? ` · ${done.length} hilos o textos completados` : ""}`
+    + (failed.length ? `<br>${failed.length} no se han podido completar.` : "");
+  retryBtn.classList.toggle("hidden", !failed.length);
+  retryBtn.onclick = async () => {
+    retryBtn.classList.add("hidden");
+    await finishCompletion(retry, { added: total.added, updated: total.updated });
+  };
 }
 
 // ------------------------------------------------------------------ eventos
@@ -782,7 +910,12 @@ document.addEventListener("click", async (e) => {
 $("#scrim").onclick = closeDrawer;
 $("#copyScriptBtn").onclick = async (e) => {
   const [code, known] = await Promise.all([fetch("/export_x.js").then((r) => r.text()), api("/api/known-ids")]);
-  const filled = code.replace("/*__TWEETSHELF_KNOWN__*/null", JSON.stringify(known));
+  // La clave identifica esta copia del script: así Tweetshelf sabe que lo que llega viene de ella.
+  const key = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  localStorage.setItem("tweetshelf-import-key", key);
+  const filled = code.replace("/*__TWEETSHELF_KNOWN__*/null", JSON.stringify(known))
+    .replace("/*__TWEETSHELF_ORIGIN__*/null", JSON.stringify(location.origin))
+    .replace("/*__TWEETSHELF_KEY__*/null", JSON.stringify(key));
   try {
     await navigator.clipboard.writeText(filled);
     e.target.textContent = "✅ Copiado, pégalo en la consola de X";
@@ -792,6 +925,7 @@ $("#copyScriptBtn").onclick = async (e) => {
   }
 };
 $("#importBtn").onclick = openImport;
+$("#showNewBtn").onclick = showNew;
 $("#importBtnTop").onclick = openImport;
 $("#addForm").onsubmit = addLink;
 $("#moreBtn").onclick = () => load(true);
@@ -825,7 +959,7 @@ paintTheme();
 let qt;
 $("#q").addEventListener("input", (e) => {
   clearTimeout(qt);
-  qt = setTimeout(() => { state.q = e.target.value.trim(); if (state.q && state.sort === "recent") { state.sort = "relevance"; $("#sort").value = "relevance"; } load(); }, 250);
+  qt = setTimeout(() => { state.q = e.target.value.trim(); if (state.q && (state.sort === "recent" || state.sort === "saved")) { state.sort = "relevance"; $("#sort").value = "relevance"; } load(); }, 250);
 });
 
 $("#surpriseBtn").onclick = async () => {
@@ -877,7 +1011,12 @@ function toast(msg) {
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.add("hidden"), 1800);
 }
 
+// Lo que llega de la consola de X: por el enlace, o la copia pendiente si la página se recargó a medias.
+const incoming = takeIncoming();
+const pending = sessionStorage.getItem("tweetshelf-import");
 refresh();
+if (incoming) receiveFromX(incoming);
+else if (pending) receiveFromX(pending, true);
 // Recarga con el lector abierto: la entrada ya existe y se reutiliza. Enlace directo: se deja la portada
 // debajo (sin hash) y se abre encima, para que «atrás» no saque de Tweetshelf.
 const deep = location.hash.match(/^#\/item\/([^/]+)$/);
